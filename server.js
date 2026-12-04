@@ -89,7 +89,7 @@ if (loaded.fresh) {
 let html = null, htmlMtime = 0;
 function indexHtml() {
   const m = fs.statSync(INDEX).mtimeMs;
-  if (!html || m !== htmlMtime) { html = fs.readFileSync(INDEX); htmlMtime = m; }
+  if (!html || m !== htmlMtime) { html = Buffer.from(fs.readFileSync(INDEX, 'utf8').replace('window.__CP_SERVED__=0', 'window.__CP_SERVED__=1')); htmlMtime = m; }
   return html;
 }
 const SEC_HEADERS = {

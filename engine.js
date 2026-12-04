@@ -9,7 +9,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const VERSION = '1.1';
+  const VERSION = '1.2';
 
   /* ---------- small helpers ---------- */
   const pad = n => String(n).padStart(2, '0');
@@ -162,11 +162,10 @@
     else if (!validMobile(mobile)) errors.push('Mobile must be a 10-digit Indian mobile number');
     if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) warnings.push('Email looks invalid — ignored');
     if (role === null) errors.push('Role must be Requester, Provider or Both');
-    if (role === '') { role = 'Requester'; warnings.push('Role blank — set as Requester'); }
+    if (role === '') { role = 'Both'; warnings.push('Role blank — set as Both'); }
     if (gender === null) warnings.push('Gender not recognised — left blank');
-    if (role === 'Provider' || role === 'Both') {
-      if (!regno) errors.push('Vehicle Reg No required for Provider/Both');
-      if (seats === null) { seats = 3; warnings.push('Seats blank — set to 3'); }
+    if (regno) {
+      if (seats === null) { seats = 3; if (role !== 'Requester') warnings.push('Seats blank — set to 3'); }
       else if (isNaN(seats) || seats < 1 || seats > 7) errors.push('Seats Offered must be 1–7');
     }
     if (key && seen) { if (seen.has(key)) errors.push('Duplicate Emp No in file'); else seen.add(key); }
@@ -187,8 +186,8 @@
         empno, name, dept, mobile,
         designation: str(rec.designation, 60),
         email: email && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) ? email : '',
-        gender: gender || '', home: str(rec.home, 80), role: role || 'Requester',
-        vehicle: (role === 'Provider' || role === 'Both' || regno) && regno ? {
+        gender: gender || '', home: str(rec.home, 80), role: role || 'Both',
+        vehicle: regno ? {
           regno, model: str(rec.model, 40), type: str(rec.vtype, 20) || 'Car', seats: isNaN(seats) || seats === null ? 3 : seats
         } : null,
         active, password: pw.length >= 6 ? pw : ''
@@ -502,21 +501,33 @@
 
     /* ---------------- action handlers ---------------- */
     const A = {};
-    A.ping = () => ({ app: state.app, version: VERSION });
+    function loginHint() {
+      const rule = state.settings.defaultPassword || '{empno}@{mobile4}';
+      const ex = rule.replace(/\{empno\}/g, '1234').replace(/\{mobile4\}/g, '6789').replace(/\{mobile\}/g, '9876546789');
+      const words = rule.replace(/\{empno\}/g, '‹Emp No›').replace(/\{mobile4\}/g, '‹last 4 digits of your mobile›').replace(/\{mobile\}/g, '‹10-digit mobile›');
+      return { words, example: ex };
+    }
+    A.ping = () => ({ app: state.app, version: VERSION, server: true, loginHint: loginHint() });
 
     A.login = (_, p) => {
       const k = empKey(p.empno);
-      const u = k ? userByKey(k) : null;
-      const bad = () => fail('Invalid Emp No or password.', 401);
-      if (!u) bad();
-      if (!u.active) fail('Your account is not active. Contact P&S.', 403);
-      if (u.lockUntil && new Date(u.lockUntil) > now()) fail('Too many wrong attempts. Try again after a few minutes.', 429);
-      const pw = String(p.password || '');
-      const ok = u.pwdHash ? h.hash(pw, u.salt) === u.pwdHash : (pw && pw === defaultPasswordFor(u));
+      if (!k) fail('Please enter your Emp No.', 400);
+      const u = userByKey(k);
+      if (!u) fail('Emp No ' + normEmp(p.empno) + ' is not registered in the car pool. Please contact P&S.', 401);
+      if (!u.active) fail('Your car pool account is inactive. Please contact P&S.', 403);
+      if (u.lockUntil && new Date(u.lockUntil) > now()) {
+        const mins = Math.max(1, Math.ceil((new Date(u.lockUntil) - now()) / 60000));
+        fail('Too many wrong attempts — try again in ' + mins + ' min, or ask P&S to reset your password.', 429);
+      }
+      const ok = passwordOk(u, p.password, p.empno);
       if (!ok) {
         u.failCount = (u.failCount || 0) + 1;
-        if (u.failCount >= 5) { u.lockUntil = new Date(now().getTime() + 10 * 60000).toISOString(); u.failCount = 0; }
-        touch(); bad();
+        let left = 5 - u.failCount;
+        if (u.failCount >= 5) { u.lockUntil = new Date(now().getTime() + 10 * 60000).toISOString(); u.failCount = 0; left = 0; }
+        touch();
+        const hint = loginHint();
+        fail('Incorrect password.' + (!u.pwdHash ? ' This is your first login — use the default password: ' + hint.words + ' (e.g. ' + hint.example + ').' : '') +
+          (left > 0 ? ' ' + left + ' attempt' + (left === 1 ? '' : 's') + ' left.' : ' Account locked for 10 minutes.'), 401);
       }
       u.failCount = 0; u.lockUntil = ''; u.lastLogin = now().toISOString();
       const cutoff = now().getTime() - 30 * 864e5;
@@ -526,15 +537,23 @@
       touch();
       return { token, mustChange: !!u.mustChange || !u.pwdHash };
     };
+    function passwordOk(u, raw, typedEmp) {
+      const pw = String(raw == null ? '' : raw);
+      if (u.pwdHash) return h.hash(pw, u.salt) === u.pwdHash || (pw.trim() !== pw && h.hash(pw.trim(), u.salt) === u.pwdHash);
+      const t = pw.trim();
+      return t !== '' && [u.empno, empKey(u.empno), normEmp(typedEmp || ''), empKey(u.empno).padStart(6, '0')]
+        .some(e => e && t === defaultPasswordFor(Object.assign({}, u, { empno: e })).trim());
+    }
     A.logout = (token) => { if (token && state.sessions[token]) { delete state.sessions[token]; touch(); } return {}; };
     A.changePassword = (token, p) => {
       const u = auth(token);
       const cur = String(p.current || '');
-      const ok = u.pwdHash ? h.hash(cur, u.salt) === u.pwdHash : cur === defaultPasswordFor(u);
-      if (!ok) fail('Current password is incorrect.');
+      const sess = state.sessions[token];
+      const firstLogin = (u.mustChange || !u.pwdHash) && sess && now() - new Date(sess.at) < 30 * 60000;
+      if (!firstLogin && !passwordOk(u, cur)) fail('Current password is incorrect.');
       const np = String(p.next || '');
       if (np.length < 8 || !/[A-Za-z]/.test(np) || !/\d/.test(np)) fail('New password must be at least 8 characters with letters and numbers.');
-      if (np === cur) fail('New password must be different from the current one.');
+      if (np === cur || (!u.pwdHash && passwordOk(u, np))) fail('New password must be different from the default password.');
       u.salt = h.salt(); u.pwdHash = h.hash(np, u.salt); u.mustChange = false; touch();
       return {};
     };
@@ -549,14 +568,13 @@
       if (!validMobile(mobile)) fail('Enter a valid 10-digit mobile number.');
       const role = ROLES.includes(p.role) ? p.role : u.role;
       const vehicle = validateVehicle(p.vehicle);
-      if ((role === 'Provider' || role === 'Both') && !vehicle) fail('Add your vehicle details to offer rides.');
       const g = normGender(p.gender);
       if (role !== u.role && (u.role === 'Provider' || u.role === 'Both') && role === 'Requester') {
         const open = state.rides.filter(r => r.providerId === u.id && r.status === 'Open' && !isPast(r.date, r.time));
         if (open.length) fail('Cancel your ' + open.length + ' upcoming ride offer(s) before switching to Requester.');
       }
       u.mobile = mobile; u.email = str(p.email, 80).toLowerCase(); u.home = str(p.home, 80); u.gender = g || '';
-      u.role = role; u.vehicle = vehicle || (role === 'Requester' ? null : u.vehicle); u.updatedAt = now().toISOString();
+      u.role = role; u.vehicle = vehicle; u.updatedAt = now().toISOString();
       touch(); return {};
     };
 
@@ -846,6 +864,18 @@
       }
       audit(me, (u.active ? 'Activated ' : 'Deactivated ') + u.empno);
       touch(); return {};
+    };
+    A.adminSetRole = (token, p) => {
+      const me = admin(token);
+      if (!ROLES.includes(p.role)) fail('Choose Requester, Provider or Both.');
+      const ids = Array.isArray(p.ids) ? new Set(p.ids) : null;
+      let n = 0;
+      state.users.forEach(u => {
+        if (u.empno === 'ADMIN' || (ids && !ids.has(u.id)) || u.role === p.role) return;
+        u.role = p.role; u.updatedAt = now().toISOString(); n++;
+      });
+      audit(me, 'Set role ' + p.role + ' for ' + n + ' user(s)');
+      touch(); return { changed: n };
     };
     A.adminReport = (token, p) => { admin(token); return report(p || {}); };
     A.adminTrips = (token, p) => { admin(token); return { rows: tripLog(p || {}) }; };

@@ -204,6 +204,13 @@ table.tbl{border-collapse:collapse;width:100%;font-size:13.5px}
 .demo-logins{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
 .demo-logins button{border:1px solid var(--line);background:#fff;border-radius:9px;padding:8px;text-align:left;cursor:pointer;font-size:13px}
 .demo-logins b{display:block;color:var(--navy)}
+.loginerr{background:var(--bad-t);color:#7B1B14;border-radius:9px;padding:9px 11px;font-size:13.5px;margin-bottom:12px;display:none}
+.loginerr.on{display:block}
+.notconn{background:#B3261E;color:#fff;border-radius:12px;padding:12px 14px;font-size:13.5px;margin-bottom:12px}
+.notconn .t{font-weight:700;font-size:15px;margin-bottom:2px}
+details.help summary{cursor:pointer;color:var(--navy2);font-weight:700;font-size:13.5px}
+details.help{margin-top:12px}
+details.help ul{margin:8px 0 0;padding-left:18px;font-size:13px}
 .foot{text-align:center;font-size:12px;color:var(--muted);padding:14px}
 
 /* ---------- modal & toast ---------- */
@@ -258,6 +265,7 @@ table.tbl{border-collapse:collapse;width:100%;font-size:13.5px}
 <div id="app"></div>
 <div id="modal" class="modal" hidden></div>
 <div id="toast" aria-live="polite"></div>
+<script>window.__CP_SERVED__=0;</script>
 <script>/* =====================================================================
    File utilities with no external libraries:
    - XLSX reader (zip + inflate via the browser's DecompressionStream)
@@ -514,7 +522,7 @@ table.tbl{border-collapse:collapse;width:100%;font-size:13.5px}
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const VERSION = '1.1';
+  const VERSION = '1.2';
 
   /* ---------- small helpers ---------- */
   const pad = n => String(n).padStart(2, '0');
@@ -667,11 +675,10 @@ table.tbl{border-collapse:collapse;width:100%;font-size:13.5px}
     else if (!validMobile(mobile)) errors.push('Mobile must be a 10-digit Indian mobile number');
     if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) warnings.push('Email looks invalid — ignored');
     if (role === null) errors.push('Role must be Requester, Provider or Both');
-    if (role === '') { role = 'Requester'; warnings.push('Role blank — set as Requester'); }
+    if (role === '') { role = 'Both'; warnings.push('Role blank — set as Both'); }
     if (gender === null) warnings.push('Gender not recognised — left blank');
-    if (role === 'Provider' || role === 'Both') {
-      if (!regno) errors.push('Vehicle Reg No required for Provider/Both');
-      if (seats === null) { seats = 3; warnings.push('Seats blank — set to 3'); }
+    if (regno) {
+      if (seats === null) { seats = 3; if (role !== 'Requester') warnings.push('Seats blank — set to 3'); }
       else if (isNaN(seats) || seats < 1 || seats > 7) errors.push('Seats Offered must be 1–7');
     }
     if (key && seen) { if (seen.has(key)) errors.push('Duplicate Emp No in file'); else seen.add(key); }
@@ -692,8 +699,8 @@ table.tbl{border-collapse:collapse;width:100%;font-size:13.5px}
         empno, name, dept, mobile,
         designation: str(rec.designation, 60),
         email: email && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) ? email : '',
-        gender: gender || '', home: str(rec.home, 80), role: role || 'Requester',
-        vehicle: (role === 'Provider' || role === 'Both' || regno) && regno ? {
+        gender: gender || '', home: str(rec.home, 80), role: role || 'Both',
+        vehicle: regno ? {
           regno, model: str(rec.model, 40), type: str(rec.vtype, 20) || 'Car', seats: isNaN(seats) || seats === null ? 3 : seats
         } : null,
         active, password: pw.length >= 6 ? pw : ''
@@ -1007,21 +1014,33 @@ table.tbl{border-collapse:collapse;width:100%;font-size:13.5px}
 
     /* ---------------- action handlers ---------------- */
     const A = {};
-    A.ping = () => ({ app: state.app, version: VERSION });
+    function loginHint() {
+      const rule = state.settings.defaultPassword || '{empno}@{mobile4}';
+      const ex = rule.replace(/\{empno\}/g, '1234').replace(/\{mobile4\}/g, '6789').replace(/\{mobile\}/g, '9876546789');
+      const words = rule.replace(/\{empno\}/g, '‹Emp No›').replace(/\{mobile4\}/g, '‹last 4 digits of your mobile›').replace(/\{mobile\}/g, '‹10-digit mobile›');
+      return { words, example: ex };
+    }
+    A.ping = () => ({ app: state.app, version: VERSION, server: true, loginHint: loginHint() });
 
     A.login = (_, p) => {
       const k = empKey(p.empno);
-      const u = k ? userByKey(k) : null;
-      const bad = () => fail('Invalid Emp No or password.', 401);
-      if (!u) bad();
-      if (!u.active) fail('Your account is not active. Contact P&S.', 403);
-      if (u.lockUntil && new Date(u.lockUntil) > now()) fail('Too many wrong attempts. Try again after a few minutes.', 429);
-      const pw = String(p.password || '');
-      const ok = u.pwdHash ? h.hash(pw, u.salt) === u.pwdHash : (pw && pw === defaultPasswordFor(u));
+      if (!k) fail('Please enter your Emp No.', 400);
+      const u = userByKey(k);
+      if (!u) fail('Emp No ' + normEmp(p.empno) + ' is not registered in the car pool. Please contact P&S.', 401);
+      if (!u.active) fail('Your car pool account is inactive. Please contact P&S.', 403);
+      if (u.lockUntil && new Date(u.lockUntil) > now()) {
+        const mins = Math.max(1, Math.ceil((new Date(u.lockUntil) - now()) / 60000));
+        fail('Too many wrong attempts — try again in ' + mins + ' min, or ask P&S to reset your password.', 429);
+      }
+      const ok = passwordOk(u, p.password, p.empno);
       if (!ok) {
         u.failCount = (u.failCount || 0) + 1;
-        if (u.failCount >= 5) { u.lockUntil = new Date(now().getTime() + 10 * 60000).toISOString(); u.failCount = 0; }
-        touch(); bad();
+        let left = 5 - u.failCount;
+        if (u.failCount >= 5) { u.lockUntil = new Date(now().getTime() + 10 * 60000).toISOString(); u.failCount = 0; left = 0; }
+        touch();
+        const hint = loginHint();
+        fail('Incorrect password.' + (!u.pwdHash ? ' This is your first login — use the default password: ' + hint.words + ' (e.g. ' + hint.example + ').' : '') +
+          (left > 0 ? ' ' + left + ' attempt' + (left === 1 ? '' : 's') + ' left.' : ' Account locked for 10 minutes.'), 401);
       }
       u.failCount = 0; u.lockUntil = ''; u.lastLogin = now().toISOString();
       const cutoff = now().getTime() - 30 * 864e5;
@@ -1031,15 +1050,23 @@ table.tbl{border-collapse:collapse;width:100%;font-size:13.5px}
       touch();
       return { token, mustChange: !!u.mustChange || !u.pwdHash };
     };
+    function passwordOk(u, raw, typedEmp) {
+      const pw = String(raw == null ? '' : raw);
+      if (u.pwdHash) return h.hash(pw, u.salt) === u.pwdHash || (pw.trim() !== pw && h.hash(pw.trim(), u.salt) === u.pwdHash);
+      const t = pw.trim();
+      return t !== '' && [u.empno, empKey(u.empno), normEmp(typedEmp || ''), empKey(u.empno).padStart(6, '0')]
+        .some(e => e && t === defaultPasswordFor(Object.assign({}, u, { empno: e })).trim());
+    }
     A.logout = (token) => { if (token && state.sessions[token]) { delete state.sessions[token]; touch(); } return {}; };
     A.changePassword = (token, p) => {
       const u = auth(token);
       const cur = String(p.current || '');
-      const ok = u.pwdHash ? h.hash(cur, u.salt) === u.pwdHash : cur === defaultPasswordFor(u);
-      if (!ok) fail('Current password is incorrect.');
+      const sess = state.sessions[token];
+      const firstLogin = (u.mustChange || !u.pwdHash) && sess && now() - new Date(sess.at) < 30 * 60000;
+      if (!firstLogin && !passwordOk(u, cur)) fail('Current password is incorrect.');
       const np = String(p.next || '');
       if (np.length < 8 || !/[A-Za-z]/.test(np) || !/\d/.test(np)) fail('New password must be at least 8 characters with letters and numbers.');
-      if (np === cur) fail('New password must be different from the current one.');
+      if (np === cur || (!u.pwdHash && passwordOk(u, np))) fail('New password must be different from the default password.');
       u.salt = h.salt(); u.pwdHash = h.hash(np, u.salt); u.mustChange = false; touch();
       return {};
     };
@@ -1054,14 +1081,13 @@ table.tbl{border-collapse:collapse;width:100%;font-size:13.5px}
       if (!validMobile(mobile)) fail('Enter a valid 10-digit mobile number.');
       const role = ROLES.includes(p.role) ? p.role : u.role;
       const vehicle = validateVehicle(p.vehicle);
-      if ((role === 'Provider' || role === 'Both') && !vehicle) fail('Add your vehicle details to offer rides.');
       const g = normGender(p.gender);
       if (role !== u.role && (u.role === 'Provider' || u.role === 'Both') && role === 'Requester') {
         const open = state.rides.filter(r => r.providerId === u.id && r.status === 'Open' && !isPast(r.date, r.time));
         if (open.length) fail('Cancel your ' + open.length + ' upcoming ride offer(s) before switching to Requester.');
       }
       u.mobile = mobile; u.email = str(p.email, 80).toLowerCase(); u.home = str(p.home, 80); u.gender = g || '';
-      u.role = role; u.vehicle = vehicle || (role === 'Requester' ? null : u.vehicle); u.updatedAt = now().toISOString();
+      u.role = role; u.vehicle = vehicle; u.updatedAt = now().toISOString();
       touch(); return {};
     };
 
@@ -1352,6 +1378,18 @@ table.tbl{border-collapse:collapse;width:100%;font-size:13.5px}
       audit(me, (u.active ? 'Activated ' : 'Deactivated ') + u.empno);
       touch(); return {};
     };
+    A.adminSetRole = (token, p) => {
+      const me = admin(token);
+      if (!ROLES.includes(p.role)) fail('Choose Requester, Provider or Both.');
+      const ids = Array.isArray(p.ids) ? new Set(p.ids) : null;
+      let n = 0;
+      state.users.forEach(u => {
+        if (u.empno === 'ADMIN' || (ids && !ids.has(u.id)) || u.role === p.role) return;
+        u.role = p.role; u.updatedAt = now().toISOString(); n++;
+      });
+      audit(me, 'Set role ' + p.role + ' for ' + n + ' user(s)');
+      touch(); return { changed: n };
+    };
     A.adminReport = (token, p) => { admin(token); return report(p || {}); };
     A.adminTrips = (token, p) => { admin(token); return { rows: tripLog(p || {}) }; };
     A.adminSaveLocations = (token, p) => {
@@ -1524,8 +1562,12 @@ table.tbl{border-collapse:collapse;width:100%;font-size:13.5px}
   /* ---------------- backend: server or in-browser demo ---------------- */
   const B = {
     mode: 'demo', engine: null, state: null,
+    hint: null, how: '',
     async init() {
-      if (await detectServer()) { this.mode = 'server'; return; }
+      if (window.__CP_SERVED__ === 1) { this.mode = 'server'; this.how = 'served'; quiet(detectServer().then(j => { if (j) this.hint = j.loginHint; })); return; }
+      const j = await detectServer();
+      if (j) { this.mode = 'server'; this.how = 'proxy'; this.hint = j.loginHint; return; }
+      this.how = location.protocol === 'file:' ? 'file' : 'static';
       let st = null;
       try { st = JSON.parse(store.get(DEMO_KEY) || 'null'); } catch (e) { st = null; }
       if (!st || st.app !== 'simhadri-carpool') st = E.demoState(HASHER);
@@ -1554,16 +1596,16 @@ table.tbl{border-collapse:collapse;width:100%;font-size:13.5px}
     }
   };
   async function detectServer() {
-    if (location.protocol === 'file:') return false;
+    if (location.protocol === 'file:') return null;
     try {
       const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const tm = setTimeout(() => ctl && ctl.abort(), 3000);
+      const tm = setTimeout(() => ctl && ctl.abort(), 10000);
       const r = await fetch('api/ping', { method: 'POST', cache: 'no-store', signal: ctl ? ctl.signal : undefined, headers: { 'Content-Type': 'application/json' }, body: '{}' });
       clearTimeout(tm);
-      if (!r.ok) return false;
+      if (!r.ok) return null;
       const j = await r.json();
-      return !!(j && j.ok && j.data && j.data.app === 'simhadri-carpool');
-    } catch (e) { return false; }
+      return j && j.ok && j.data && j.data.app === 'simhadri-carpool' ? j.data : null;
+    } catch (e) { return null; }
   }
 
   /* ---------------- app state ---------------- */
@@ -1771,13 +1813,20 @@ table.tbl{border-collapse:collapse;width:100%;font-size:13.5px}
   /* ---------- login ---------- */
   function viewLogin() {
     const demo = B.mode === 'demo';
+    const hint = B.hint || { words: '‹Emp No›@‹last 4 digits of your mobile›', example: '1234@6789' };
     return '<div class="login"><div class="login-in"><div class="hero"><div class="mark">' + ic('car') + '</div><h1>Simhadri Car Pool</h1>' +
       '<p>NTPC Simhadri Super Thermal Power Station</p><span class="tag">SHARE THE RIDE · SAVE FUEL · CUT EMISSIONS</span></div>' +
-      '<form class="card" data-form="login" autocomplete="on"><h3 style="margin-bottom:12px">Employee login</h3>' +
-      '<label class="field"><span>Emp No</span><input class="input" name="empno" inputmode="text" autocomplete="username" required autocapitalize="characters" placeholder="e.g. 004521"></label>' +
-      '<label class="field"><span>Password</span><div class="pw"><input class="input" type="password" name="password" autocomplete="current-password" required><button type="button" data-act="togglePw">Show</button></div></label>' +
+      (demo && B.how !== 'file' ? '<div class="notconn"><div class="t">Not connected to the car pool server</div>This page is running as a <u>demo</u>, so real employee logins will not work here. Open the server address instead (e.g. http://&lt;server-ip&gt;:8080/), where <b>server.js</b> is running.</div>' : '') +
+      '<form class="card" data-form="login" autocomplete="on" novalidate><h3 style="margin-bottom:12px">Employee login</h3>' +
+      '<div class="loginerr" id="loginErr" role="alert"></div>' +
+      '<label class="field"><span>Emp No</span><input class="input" name="empno" inputmode="numeric" autocomplete="username" autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="e.g. 5768"></label>' +
+      '<label class="field"><span>Password</span><div class="pw"><input class="input" type="password" name="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false"><button type="button" data-act="togglePw">Show</button></div></label>' +
       '<button class="btn block" type="submit">Log in</button>' +
-      '<p class="small muted" style="margin:12px 0 0">First login? Use the default password shared by P&amp;S — you will be asked to set your own. Forgot your password? Ask the P&amp;S administrator to reset it.</p></form>' +
+      '<details class="help"' + (demo ? '' : ' open') + '><summary>First login / login help</summary><ul>' +
+      '<li><b>Emp No</b> as in the station directory (leading zeros optional).</li>' +
+      '<li><b>First-time password:</b> ' + esc(hint.words) + ' — for example <b>' + esc(hint.example) + '</b>. You will then set your own password.</li>' +
+      '<li>Mobile = the number registered in the station directory.</li>' +
+      '<li>Forgot password or locked out? Ask the P&amp;S car pool administrator to reset it.</li></ul></details></form>' +
       (demo ? '<div class="card"><b class="small">Demo logins</b> <span class="small muted">(password <b>demo1234</b>) — tap to fill</span><div class="demo-logins">' +
         [['100101', 'R. Srinivasa Rao', 'Service Provider'], ['100102', 'K. Lakshmi Prasanna', 'Requester'], ['100109', 'N. Madhavi', 'Requester & Provider'], ['ADMIN', 'P&S Administrator', 'Admin']]
           .map(d => '<button type="button" data-act="fillDemo" data-emp="' + d[0] + '"><b>' + d[0] + '</b>' + esc(d[1]) + '<br><span class="muted tiny">' + d[2] + '</span></button>').join('') + '</div></div>' : '') +
@@ -1785,8 +1834,8 @@ table.tbl{border-collapse:collapse;width:100%;font-size:13.5px}
   }
   function viewForceChange() {
     return '<div class="login"><div class="login-in"><div class="hero"><div class="mark">' + ic('key') + '</div><h1>Set your password</h1><p>Welcome, ' + esc(App.S.me.name) + '</p></div>' +
-      '<form class="card" data-form="forceChange"><p class="small" style="margin-top:0">For security, please replace the default password before you continue.</p>' +
-      '<label class="field"><span>Current (default) password</span><input class="input" type="password" name="current" required autocomplete="current-password"></label>' +
+      '<form class="card" data-form="forceChange"><p class="small" style="margin-top:0">For security, please set your own password before you continue. You will use it from your next login.</p>' +
+      '<div class="loginerr" id="loginErr" role="alert"></div>' +
       '<label class="field"><span>New password</span><input class="input" type="password" name="next" required minlength="8" autocomplete="new-password"></label>' +
       '<label class="field"><span>Confirm new password</span><input class="input" type="password" name="next2" required minlength="8" autocomplete="new-password"></label>' +
       '<p class="tiny muted" style="margin:-4px 0 12px">At least 8 characters, with letters and numbers.</p>' +
@@ -2053,7 +2102,7 @@ table.tbl{border-collapse:collapse;width:100%;font-size:13.5px}
       '<label class="field"><span>Residence / usual pickup point</span><select class="input" name="home">' + locOptions(me.home) + '</select></label>' +
       '<div class="field"><span>Gender <small class="muted">(used only for “women only” rides)</small></span><div class="opts">' + opt('gender', 'M', 'Male', me.gender) + opt('gender', 'F', 'Female', me.gender) + opt('gender', '', 'Prefer not to say', me.gender) + '</div></div>' +
       '<div class="field"><span>My role in the pool</span><div class="opts" data-change="roleToggle">' + opt('role', 'Requester', 'Requester (need lifts)', me.role) + opt('role', 'Provider', 'Service Provider (give lifts)', me.role) + opt('role', 'Both', 'Both', me.role) + '</div></div>' +
-      '<div id="vehWrap" style="' + (prov ? '' : 'display:none') + '"><div class="note gold small" style="margin-bottom:12px">Vehicle details are required to offer rides.</div>' +
+      '<div id="vehWrap" style="' + (prov ? '' : 'display:none') + '"><div class="note gold small" style="margin-bottom:12px">Add your vehicle before offering a ride. You can leave it blank if you only need lifts for now.</div>' +
       '<div class="g2"><label class="field"><span>Vehicle Reg No</span><input class="input" name="regno" value="' + esc(v.regno || '') + '" placeholder="AP 31 AB 1234" autocapitalize="characters"></label>' +
       '<label class="field"><span>Model</span><input class="input" name="model" value="' + esc(v.model || '') + '" placeholder="e.g. Maruti Dzire"></label>' +
       '<label class="field"><span>Type</span><select class="input" name="vtype">' + VTYPES.map(t => '<option' + (v.type === t ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>' +
@@ -2160,6 +2209,7 @@ table.tbl{border-collapse:collapse;width:100%;font-size:13.5px}
     return '<div class="row wrap" style="gap:10px;margin-bottom:10px"><div class="grow" style="min-width:220px;position:relative"><input class="input" placeholder="Search name, Emp No, dept, mobile, vehicle…" value="' + esc(A.q) + '" data-input="userSearch" type="search"></div>' +
       '<button class="btn" data-act="addUser">' + ic('plus') + 'Add user</button><button class="btn ghost" data-act="exportUsers">' + ic('download') + 'Export (.xlsx)</button><button class="btn ghost" data-act="admTab" data-v="bulk">' + ic('upload') + 'Bulk upload</button></div>' +
       '<div class="pills">' + [['all', 'All'], ['prov', 'Providers'], ['req', 'Requesters'], ['first', 'First login due'], ['inactive', 'Inactive'], ['admin', 'Admins']].map(f => '<button class="pill' + (A.uf === f[0] ? ' on' : '') + '" data-act="userFilter" data-v="' + f[0] + '">' + f[1] + ' (' + cnt[f[0]] + ')</button>').join('') + '</div>' +
+      '<div class="row wrap" style="gap:8px;margin:2px 0 10px"><span class="small muted">Set role for all users in this list:</span><select class="input" id="bulkRole" style="width:auto;min-height:36px;padding:4px 8px">' + E.ROLES.map(r => '<option' + (r === 'Both' ? ' selected' : '') + '>' + r + '</option>').join('') + '</select><button class="btn sm ghost" data-act="bulkRole">Apply</button></div>' +
       '<div id="userList">' + userTable() + '</div>';
   }
   const FIELD_NAMES = { empno: 'Emp No', name: 'Name', dept: 'Department', mobile: 'Mobile' };
@@ -2171,8 +2221,8 @@ table.tbl{border-collapse:collapse;width:100%;font-size:13.5px}
     const A = App.adm, b = A.bulk;
     const guide = [['Emp No', 'Yes', 'Unique ID used to log in. Keep the column as Text to retain leading zeros.'], ['Name', 'Yes', 'Full name'], ['Designation', '', 'e.g. Sr. Manager'],
       ['Department', 'Yes', 'e.g. BMD, C&I, Operation'], ['Mobile', 'Yes', '10-digit mobile (+91 / spaces allowed)'], ['Email', '', 'Official email'], ['Gender', '', 'M / F — enables “women only” rides'],
-      ['Residence / Pickup Point', '', 'Should match a Location name (Admin → Locations)'], ['Role', 'Yes', 'Requester, Provider or Both (also accepts Rider / Driver)'],
-      ['Vehicle Reg No', 'Provider/Both', 'e.g. AP 31 AB 1234'], ['Vehicle Model', '', 'e.g. Maruti Dzire'], ['Vehicle Type', '', 'Hatchback / Sedan / SUV / MUV'], ['Seats Offered', 'Provider/Both', '1–7 seats for co-passengers (default 3)'],
+      ['Residence / Pickup Point', '', 'Should match a Location name (Admin → Locations)'], ['Role', '', 'Requester, Provider or Both (blank = Both)'],
+      ['Vehicle Reg No', '', 'e.g. AP 31 AB 1234 — optional; users add it in the app before offering a ride'], ['Vehicle Model', '', 'e.g. Maruti Dzire'], ['Vehicle Type', '', 'Hatchback / Sedan / SUV / MUV'], ['Seats Offered', '', '1–7 seats for co-passengers (default 3)'],
       ['Status', '', 'Active / Inactive — set Inactive for transferred or retired staff'], ['Password', '', 'Optional initial password (else the default rule applies)']];
     let h = '<div class="card"><div class="steps">' +
       '<div class="step"><h4>Download the template</h4><div class="row wrap" style="gap:8px"><button class="btn ghost" data-act="tplXlsx">' + ic('file') + 'Excel template (.xlsx)</button><button class="btn ghost" data-act="tplCsv">' + ic('file') + 'CSV template</button><button class="btn ghost" data-act="exportUsers">' + ic('download') + 'Current users (.xlsx)</button></div>' +
@@ -2257,7 +2307,7 @@ table.tbl{border-collapse:collapse;width:100%;font-size:13.5px}
   function openOffer() {
     const me = App.S.me;
     if (!isProv(me)) { toast('Switch your role to Service Provider or Both in Profile to offer rides.', 'bad'); return; }
-    if (!me.vehicle) { toast('Add your vehicle details in Profile first.', 'bad'); App.tab = 'profile'; render(); return; }
+    if (!me.vehicle) { openVehicle(openOffer); return; }
     const d = defaultTrip(), seats = me.vehicle.seats;
     openModal('Offer a ride', '<form data-form="offer">' + tripFields('offer', d) +
       '<div class="field"><span>Shift</span><div class="opts">' + E.SHIFTS.map(s => '<label><input type="radio" name="shift" value="' + s + '"' + (s === 'General' ? ' checked' : '') + '><span>' + (s === 'General' ? 'General' : s === 'Other' ? 'Other' : s + ' shift') + '</span></label>').join('') + '</div></div>' +
@@ -2271,6 +2321,16 @@ table.tbl{border-collapse:collapse;width:100%;font-size:13.5px}
       (me.gender === 'F' ? '<label class="check"><input type="checkbox" name="womenOnly"><span>Women co-passengers only</span></label>' : '') +
       '<label class="field"><span>Note for co-passengers (optional)</span><textarea class="input" name="notes" maxlength="200" placeholder="e.g. Pickup near Gajuwaka bus stop, will wait 5 min"></textarea></label>' +
       '<div class="sheet-f"><button type="button" class="btn ghost" data-act="closeModal">Cancel</button><button class="btn gold" type="submit">' + ic('car') + 'Publish ride</button></div></form>');
+  }
+  let afterVehicle = null;
+  function openVehicle(next) {
+    afterVehicle = next || null;
+    openModal('Add your vehicle', '<form data-form="vehicle"><p class="small muted" style="margin-top:0">Needed once, before you offer your first ride. Shared with co-passengers only after a booking is confirmed.</p>' +
+      '<div class="g2"><label class="field"><span>Vehicle Reg No <em>*</em></span><input class="input" name="regno" required placeholder="AP 31 AB 1234" autocapitalize="characters"></label>' +
+      '<label class="field"><span>Model</span><input class="input" name="model" placeholder="e.g. Maruti Dzire"></label>' +
+      '<label class="field"><span>Type</span><select class="input" name="vtype">' + VTYPES.map(t => '<option>' + t + '</option>').join('') + '</select></label>' +
+      '<label class="field"><span>Seats for co-passengers</span><select class="input" name="seats">' + [1, 2, 3, 4, 5, 6, 7].map(n => '<option' + (n === 3 ? ' selected' : '') + '>' + n + '</option>').join('') + '</select></label></div>' +
+      '<div class="sheet-f"><button type="button" class="btn ghost" data-act="closeModal">Cancel</button><button class="btn" type="submit">Save and continue</button></div></form>');
   }
   function openRequest() {
     const me = App.S.me;
@@ -2319,7 +2379,7 @@ table.tbl{border-collapse:collapse;width:100%;font-size:13.5px}
     if (S.unread) quiet(B.call('readNotifs').then(() => { S.unread = 0; S.notifs.forEach(n => { n.r = true; }); const d = $('.top .ibtn .dot'); if (d) d.remove(); }));
   }
   function openUserEdit(id) {
-    const A = App.adm, u = id ? A.users.find(x => x.id === id) : { role: 'Requester', active: true, gender: '' };
+    const A = App.adm, u = id ? A.users.find(x => x.id === id) : { role: 'Both', active: true, gender: '' };
     if (!u) return;
     const v = u.vehicle || {};
     const depts = Array.from(new Set(DEPTS.concat(A.users.map(x => x.dept).filter(Boolean)))).sort();
@@ -2631,7 +2691,7 @@ table.tbl{border-collapse:collapse;width:100%;font-size:13.5px}
     offer() { openOffer(); },
     newRequest() { openRequest(); },
     book(d) { openBook(d.id); },
-    offerLift(d) { openLift(d.id); },
+    offerLift(d) { if (!App.S.me.vehicle) openVehicle(() => openLift(d.id)); else openLift(d.id); },
     cancelRide(d) { openCancelRide(d.id); },
     accept(d) { quiet(run(() => B.call('respondBooking', { id: d.id, accept: true }), 'Seat confirmed — passenger notified').then(() => refresh())); },
     decline(d) { confirmBox('Decline request', 'The passenger will be notified that you declined.', 'Decline', true, () => quiet(run(() => B.call('respondBooking', { id: d.id, accept: false }), 'Request declined').then(() => refresh()))); },
@@ -2655,6 +2715,12 @@ table.tbl{border-collapse:collapse;width:100%;font-size:13.5px}
     exportTrips() { quiet(exportTrips()); },
     userFilter(d) { App.adm.uf = d.v; render(); },
     addUser() { openUserEdit(''); },
+    bulkRole() {
+      const role = $('#bulkRole').value, list = filteredUsers().filter(u => u.empno !== 'ADMIN' && u.role !== role);
+      if (!list.length) { toast('All users in this list are already ' + role + '.'); return; }
+      confirmBox('Change role', 'Set role <b>' + esc(role) + '</b> for <b>' + list.length + '</b> user(s) in the current list?', 'Apply to ' + list.length, false, () =>
+        quiet(run(() => B.call('adminSetRole', { role, ids: list.map(u => u.id) })).then(r => { toast(r.changed + ' user(s) set to ' + role, 'ok'); return loadAdmin(true); })));
+    },
     editUser(d) { openUserEdit(d.id); },
     resetPwd(d) {
       const u = App.adm.users.find(x => x.id === d.id);
@@ -2724,15 +2790,27 @@ table.tbl{border-collapse:collapse;width:100%;font-size:13.5px}
 
   const Forms = {
     async login(fd) {
-      await quiet(run(async () => {
-        const r = await B.call('login', { empno: fd.get('empno'), password: fd.get('password') });
+      const box = $('#loginErr'), showErr = m => { if (box) { box.textContent = m; box.classList.add('on'); } };
+      const empno = String(fd.get('empno') || '').replace(/\s+/g, ''), password = String(fd.get('password') || '');
+      if (!empno) return showErr('Please enter your Emp No.');
+      if (!password) return showErr('Please enter your password.');
+      if (box) box.classList.remove('on');
+      setBusy(true);
+      try {
+        const r = await B.call('login', { empno, password });
         App.token = r.token; store.set(TOKEN_KEY, r.token); App.tab = 'home';
         App.S = await B.call('state'); render(); window.scrollTo(0, 0);
-      }));
+      } catch (e) { showErr(e.message || 'Login failed'); } finally { setBusy(false); }
     },
     async forceChange(fd) {
-      if (fd.get('next') !== fd.get('next2')) { toast('New passwords do not match', 'bad'); return; }
-      await quiet(run(() => B.call('changePassword', { current: fd.get('current'), next: fd.get('next') }), 'Password set — welcome!').then(() => refresh()));
+      const box = $('#loginErr'), showErr = m => { if (box) { box.textContent = m; box.classList.add('on'); } };
+      if (fd.get('next') !== fd.get('next2')) return showErr('The two new passwords do not match.');
+      setBusy(true);
+      try { await B.call('changePassword', { next: fd.get('next') }); toast('Password set — welcome!', 'ok'); await refresh(); }
+      catch (e) {
+        if (e.status === 401) { logoutLocal(); render(); toast(e.message, 'bad'); return; }
+        showErr(e.message + (/incorrect/i.test(e.message) ? ' Please log out and log in again.' : ''));
+      } finally { setBusy(false); }
     },
     async password(fd, f) {
       if (fd.get('next') !== fd.get('next2')) { toast('New passwords do not match', 'bad'); return; }
@@ -2740,12 +2818,18 @@ table.tbl{border-collapse:collapse;width:100%;font-size:13.5px}
     },
     async profile(fd) {
       const role = fd.get('role');
-      const veh = (role === 'Provider' || role === 'Both' || (fd.get('regno') || '').trim()) ? { regno: fd.get('regno'), model: fd.get('model'), type: fd.get('vtype'), seats: fd.get('seats') } : null;
+      const veh = (role !== 'Requester' && (fd.get('regno') || '').trim()) ? { regno: fd.get('regno'), model: fd.get('model'), type: fd.get('vtype'), seats: fd.get('seats') } : null;
       await quiet(run(() => B.call('updateProfile', { mobile: fd.get('mobile'), email: fd.get('email'), home: fd.get('home'), gender: fd.get('gender') || '', role, vehicle: veh }), 'Profile saved').then(() => refresh()));
     },
     async offer(fd) {
       const p = { from: fd.get('from'), to: fd.get('to'), date: fd.get('date'), time: fd.get('time'), shift: fd.get('shift'), seats: fd.get('seats'), km: fd.get('km'), via: fd.get('via'), purpose: fd.get('purpose'), repeat: fd.get('repeat'), until: fd.get('until'), autoAccept: fd.get('autoAccept') === 'on', womenOnly: fd.get('womenOnly') === 'on', notes: fd.get('notes') };
       await quiet(run(() => B.call('createRide', p)).then(r => { closeModal(); toast(r.created > 1 ? r.created + ' rides published' + (r.skipped ? ' (' + r.skipped + ' skipped)' : '') : 'Ride published — colleagues can now book', 'ok'); App.tab = 'trips'; App.trips = 'up'; return refresh(); }));
+    },
+    async vehicle(fd) {
+      const me = App.S.me;
+      await quiet(run(() => B.call('updateProfile', { mobile: me.mobile, email: me.email, home: me.home, gender: me.gender, role: me.role, vehicle: { regno: fd.get('regno'), model: fd.get('model'), type: fd.get('vtype'), seats: fd.get('seats') } }), 'Vehicle saved').then(async () => {
+        closeModal(); await refresh(); const n = afterVehicle; afterVehicle = null; if (n) n();
+      }));
     },
     async request(fd) {
       const p = { from: fd.get('from'), to: fd.get('to'), date: fd.get('date'), time: fd.get('time'), flex: fd.get('flex'), seats: fd.get('seats'), purpose: fd.get('purpose'), womenOnly: fd.get('womenOnly') === 'on', notes: fd.get('notes') };

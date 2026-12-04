@@ -1,6 +1,6 @@
 # NTPC Simhadri Car Pool — Deployment & User Guide
 
-Version 1.1 · Planning & Systems, NTPC Simhadri
+Version 1.2 · Planning & Systems, NTPC Simhadri
 
 A mobile-first intranet web app where **Requesters** find or request lifts and **Service Providers** offer seats in their vehicles. Admins load employees in bulk from Excel/CSV and get an MIS dashboard (seats pooled, car-km and CO₂ avoided).
 
@@ -52,11 +52,13 @@ WantedBy=multi-user.target
 3. The app shows a row-by-row review (new / update / errors / warnings) before anything is saved. Rows with errors are left out; you can download them as an error report, fix and re-upload.
 4. Choose whether existing Emp Nos are **updated** or **skipped**, then **Import**.
 
-**Required columns:** Emp No, Name, Department, Mobile, Role (Requester / Provider / Both). Providers also need Vehicle Reg No (Seats Offered defaults to 3). Optional: Designation, Email, Gender, Residence / Pickup Point, Vehicle Model, Vehicle Type, Status (Active/Inactive), Password. Column order does not matter; common header names (Employee No, Dept, Phone…) are recognised. Keep Emp No and Mobile columns formatted as Text.
+**Required columns:** Emp No, Name, Department, Mobile. Optional: Role (Requester / Provider / Both — blank = Both), Designation, Email, Gender, Residence / Pickup Point, Vehicle Reg No, Vehicle Model, Vehicle Type, Seats Offered (default 3), Status (Active/Inactive), Password. Vehicle details are not needed at upload — a user is asked for them the first time they offer a ride. Column order does not matter; common header names (Employee No, Dept, Phone…) are recognised. Keep Emp No and Mobile columns formatted as Text.
 
 **Default password** for uploaded users: `{empno}@{mobile4}` — e.g. Emp No 004521 with mobile ending 3210 → `004521@3210`. Every user must set their own password at first login. The rule can be changed under Admin → Settings.
 
 To update in bulk later (transfers, new vehicles): **Admin → Users → Export (.xlsx)**, edit, and upload again in "Update" mode. Set Status = Inactive for transferred or retired staff.
+
+**Change roles in bulk:** Admin → Users → filter/search the list → "Set role for all users in this list" → Both → Apply.
 
 ## 4. How the pool works
 
@@ -97,6 +99,19 @@ To update in bulk later (transfers, new vehicles): **Admin → Users → Export 
 - Forgotten admin password: stop the server and run `node server.js --reset-admin` (resets ADMIN to `Admin@123`).
 - Trial with sample data without touching live data: `node server.js --demo --data demo-data --port 8081` (demo password `demo1234`).
 
-## 7. Security
+## 7. Login troubleshooting
+
+| What the user sees | Cause and fix |
+|---|---|
+| Red box "Not connected to the car pool server" | The page was opened without `server.js` (file opened directly, or copied to a web folder / GitHub Pages). It runs as a demo and real logins cannot work. Open `http://<server-ip>:8080/` where `server.js` is running. |
+| "Emp No … is not registered" | The employee is not uploaded, or the Emp No is mistyped. Check Admin → Users. |
+| "Incorrect password … first login" | Use the default password: Emp No@last 4 digits of the mobile in the directory (e.g. 5768@1410). Leading zeros in the Emp No are optional. |
+| "Too many wrong attempts" | Wait 10 minutes, or Admin → Users → key button to reset the password. |
+
+After the first successful login, the user only sets a new password (8+ characters, letters and numbers); the default password is not asked again.
+
+**Upgrading an existing installation:** stop the server, replace `server.js`, `engine.js` and `public/index.html`, keep the `data` folder, and start again. All users, rides and settings are kept.
+
+## 8. Security
 
 Passwords are stored as salted PBKDF2 hashes; 5 wrong attempts lock an account for 10 minutes; sessions last 30 days; the server sends a Content-Security-Policy that blocks all external scripts, fonts and connections; admin changes are logged (Admin → Settings → activity log).
